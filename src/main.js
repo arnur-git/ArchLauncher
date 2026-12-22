@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, shell, safeStorage } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, safeStorage, Menu } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const https = require('https');
@@ -39,10 +39,11 @@ function readSettings() { const raw = { ...defaults, ...readJson(settingsPath, {
 function writeSettings(settings) { const raw = { ...settings }; for (const [field, key] of [['elyClientSecret','elyClientSecretEncrypted'],['curseforgeApiKey','curseforgeApiKeyEncrypted']]) { const secret = raw[field]; delete raw[field]; if (secret) { if (!safeStorage.isEncryptionAvailable()) throw new Error('Безопасное системное хранилище недоступно; секрет не сохранён.'); raw[key] = safeStorage.encryptString(secret).toString('base64'); } } writeJson(settingsPath, raw); return { ...raw, elyClientSecret: settings.elyClientSecret || '', curseforgeApiKey: settings.curseforgeApiKey || '' }; }
 
 function createWindow() {
-  win = new BrowserWindow({ width: 1440, height: 900, minWidth: 1050, minHeight: 680, backgroundColor: '#0b0c10', title: 'ArchLauncher', webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true } });
+  win = new BrowserWindow({ width: 1440, height: 900, minWidth: 1050, minHeight: 680, backgroundColor: '#0d1014', title: 'ArchLauncher', autoHideMenuBar: true, webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true } });
+  win.removeMenu();
   win.loadFile(path.join(__dirname, 'index.html'));
 }
-app.whenReady().then(() => { fs.mkdirSync(root, { recursive: true }); createWindow(); });
+app.whenReady().then(() => { Menu.setApplicationMenu(null); fs.mkdirSync(root, { recursive: true }); createWindow(); });
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
 
 const send = (channel, data) => win?.webContents.send(channel, data);
@@ -103,7 +104,7 @@ ipcMain.handle('login-ely-password', async (_, credentials) => {
       client_token: result.clientToken,
       uuid,
       name: profile.name,
-      user_properties: JSON.stringify(result.user?.properties || []),
+      user_properties: propertyMapJson(result.user?.properties),
       meta: { type: 'mojang' },
     },
   };
@@ -128,6 +129,16 @@ ipcMain.handle('login-microsoft', async () => {
   } catch (e) { send('auth-status', { text: 'Не удалось выполнить вход Microsoft' }); throw new Error(e.message || 'Ошибка входа Microsoft'); }
 });
 
+function propertyMapJson(properties) {
+  const map = {};
+  for (const item of Array.isArray(properties) ? properties : []) {
+    if (!item || !item.name || typeof item.value !== 'string') continue;
+    const entry = { name: item.name, value: item.value };
+    if (item.signature) entry.signature = item.signature;
+    (map[item.name] ||= []).push(entry);
+  }
+  return JSON.stringify(map);
+}
 function postForm(url, fields) { return new Promise((resolve, reject) => { const target = new URL(url); const body = new URLSearchParams(fields).toString(); const req = https.request({ hostname: target.hostname, path: target.pathname + target.search, method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'Content-Length': Buffer.byteLength(body) } }, res => { let text = ''; res.on('data', c => text += c); res.on('end', () => { let json; try { json = JSON.parse(text); } catch { return reject(new Error('Неверный ответ Ely.by')); } if (res.statusCode >= 400) return reject(new Error(json.error_description || json.errorMessage || 'Ошибка Ely.by')); resolve(json); }); }); req.on('error', reject); req.end(body); }); }
 ipcMain.handle('login-ely', async (_, credentials) => {
   const settings = readSettings();
@@ -401,7 +412,7 @@ async function refreshElyAuthorization(account) {
     client_token: result.clientToken,
     uuid,
     name: username,
-    user_properties: JSON.stringify(result.user?.properties || []),
+    user_properties: propertyMapJson(result.user?.properties),
     meta: { ...(authorization.meta || {}), type: 'mojang' },
   };
   const accounts = readAccounts().filter(item => item.uuid !== previousUuid && item.uuid !== uuid);
